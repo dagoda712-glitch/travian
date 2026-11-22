@@ -11,7 +11,8 @@ Travian 頁面解析（決策用）：HTML 進、資料出，不碰網路、不�
   parse_player_info()     頁面內嵌 viewData → 種族 / Plus / 文化點
   parse_build_options()   空地 build.php 的「建造新的建築物」頁面
   fetch_build_options()   抓空地的三個分頁並合併（get 由呼叫端傳入）
-  find_upgrade_url()      只認綠色 build 按鈕，且網址必須通過白名單
+  find_upgrade_url()      只認綠色 build 按鈕：舊版＝網址（必須通過白名單）；新版（v3.01）＝沒有網址、回哨兵值 JS_BUTTON（請瀏覽器去點）
+  is_safe_js_build_button() 新版綠色按鈕的安全判斷（onclick 必須是單純的 build_xxx(); return false;）
 
 注意：travian_parser.py 是另一套「村莊總覽」解析器（給 Sheet1 用），兩者的 _to_int 行為不同，
 這裡的版本改名為 _to_int0（讀不到數字回 0、不處理負數）。
@@ -281,6 +282,24 @@ def _to_int0(s: str) -> int:
 _BUILD_URL_RE = re.compile(r"/dorf[12]\.php\?id=\d+&gid=\d+&action=build&checksum=[0-9a-fA-F]+")
 
 
+# v3.01：新版頁面（gpack 718.5）的綠色按鈕沒有網址，onclick 是 "build_<亂碼>(); return false;"，點下去由 JS 呼叫 API。
+# 這種按鈕回傳哨兵值 JS_BUTTON，代表「請用瀏覽器點那顆綠色按鈕」。安全條件（缺一不可）：
+#   class 要有 green 和 build；不能有 purple／videoFeatureButton／disabled（看廣告加速、金幣一律不碰）；
+#   onclick 只能是無參數的 build_xxx(); return false;（看廣告那顆的 onclick 帶參數、名字也不同）。
+JS_BUTTON = "js:click-green-build"
+JS_BUILD_RE = re.compile(r"build_[A-Za-z0-9]+\(\s*\)\s*;?\s*return\s+false\s*;?")
+
+
+def is_safe_js_build_button(b) -> bool:
+    """b 是 bs4 的 Tag。符合上面所有安全條件才回 True。"""
+    cls = set(b.get("class", []))
+    if not {"green", "build"} <= cls or cls & {"purple", "videoFeatureButton", "disabled", "gold"}:
+        return False
+    if b.has_attr("disabled"):
+        return False
+    return JS_BUILD_RE.fullmatch((b.get("onclick") or "").strip()) is not None
+
+
 _rejected_seen = set()   # 同一個被拒絕的網址在同一輪只警告一次，避免洗版
 
 
@@ -310,7 +329,9 @@ def find_upgrade_url(build_page_html: str):
         u = _safe_build_url(m.group(1)) if m else None
         if u:
             return u
-    return None
+    # v3.01：新版沒有網址的綠色按鈕。剛好一顆才算（多顆代表頁面結構不明，寧可不動）
+    js = [b for b in soup.select("button.green.build") if is_safe_js_build_button(b)]
+    return JS_BUTTON if len(js) == 1 else None
 
 
 def parse_build_options(html: str) -> list:
@@ -355,6 +376,10 @@ def parse_build_options(html: str) -> list:
                 url = _safe_build_url(mm.group(1)) if mm else None
                 if url:
                     break
+            if url is None:      # v3.01：新版沒有網址的綠色按鈕（剛好一顆才算）
+                js = [b for b in box.select("button.green") if is_safe_js_build_button(b)]
+                if len(js) == 1:
+                    url = JS_BUTTON
             # section1 才是正常工期；section2（看廣告加速）的工期比較短，不能拿來用
             d = box.select_one("div.section1 .duration span.value")
             dm = re.search(r"\d+:\d+:\d+", _clean_text(d))

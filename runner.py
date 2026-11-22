@@ -9,6 +9,8 @@ auto_build.py（純 requests）和 travian_ci_run.py（Playwright）只負責「
   get(path)      -> str   抓一個頁面的 HTML（例如 "dorf2.php"、"build.php?id=26"）
   get_dorf1()    -> str   抓 dorf1 的 HTML（Playwright 版要在這裡處理 title 被 JS 清空的備援）
   submit(url)    -> None  送出升級（url 已通過白名單，例如 "/dorf2.php?id=31&gid=11&action=build&checksum=76c9cd"）
+  click(aid)     -> bool  （v3.01，選填）新版頁面的綠色按鈕沒有網址：打開 build.php?id=<aid>、點那顆綠色按鈕，成功回 True。
+                          沒傳＝遇到沒有網址的按鈕時不動作（純 requests 版 auto_build.py 就是這樣）
 
 環境變數：
   GOOGLE_SERVICE_ACCOUNT_JSON, GOOGLE_SHEET_ID   選填（有的話讀 Config、寫 Actions）
@@ -190,6 +192,16 @@ def _legacy_candidates(get, target_level: int, touched: set) -> list:
             continue
         out.append(Field(aid=aid, gid=gid, level=level, cost=cost, secs=secs, building=False))
     return out
+
+
+def _save_debug(name: str, html: str) -> None:
+    """找不到按鈕時把那一頁存進 debug_html/（workflow 會當 artifact 上傳）。任何錯誤都吞掉，不影響主流程。"""
+    try:
+        os.makedirs("debug_html", exist_ok=True)
+        with open(os.path.join("debug_html", name), "w", encoding="utf-8") as fh:
+            fh.write(html or "")
+    except Exception as e:      # noqa: BLE001
+        print(f"[警告] 診斷 HTML 存檔失敗：{e}")
 
 
 def _now() -> str:
@@ -544,7 +556,7 @@ def _try_guard(cfg, action, st, focus_io, get_dorf1, dry: bool, mode: str, gmode
 
 
 def run_build_cycle(cfg: dict, *, get, get_dorf1, submit, dry: bool,
-                    first_dorf1: str = None, sleep=time.sleep, transfer_io=None, focus_io=None) -> int:
+                    first_dorf1: str = None, sleep=time.sleep, transfer_io=None, focus_io=None, click=None) -> int:
     """跑一輪：最多送出 cfg["max_builds"] 個升級。回傳結束碼（0 正常、1 需要人看）。"""
     T.TARGET_LEVEL = cfg["target_level"]
     T.IS_CAPITAL = bool(cfg.get("is_capital"))
@@ -662,23 +674,43 @@ def run_build_cycle(cfg: dict, *, get, get_dorf1, submit, dry: bool,
         f = action[1]
         cost = "/".join(map(str, f.cost))
         what = f"升級 {_fname(f)} {_flv(f)}"
-        url = f.url or P.find_upgrade_url(get(f"build.php?id={f.aid}"))
+        page_html = None
+        url = f.url
+        if not url:
+            page_html = get(f"build.php?id={f.aid}")
+            url = P.find_upgrade_url(page_html)
         if not url:
             print(f"slot {f.aid}: 找不到綠色擴建按鈕（資源不足、佇列滿、前置條件未達，"
                   f"或網址被白名單擋下：往上找有沒有 [警告] 那行）")
+            if page_html:
+                _save_debug(f"build_slot{f.aid}_nobutton.html", page_html)
             log_action([_now(), "升級", f.aid, f.gid, f.level, cost, mode, "找不到按鈕",
                         _with_queue(f"想{what}，但找不到綠色按鈕（資源不足、佇列滿或前置條件未達）", st)])
+            break
+        by_click = (url == P.JS_BUTTON)      # v3.01：新版按鈕沒有網址，要用瀏覽器點
+        if by_click and click is None:
+            print(f"slot {f.aid}: 綠色按鈕沒有網址（要用瀏覽器點），但這個入口沒有提供 click，不動作")
+            log_action([_now(), "升級", f.aid, f.gid, f.level, cost, mode, "找不到按鈕",
+                        _with_queue(f"想{what}，按鈕要用瀏覽器點，但入口不支援", st)])
             break
         touched.add(f.aid)
 
         if dry:
-            print(f"[DRY] slot {f.aid} (gid {f.gid}) L{f.level}->L{f.level + 1}，會送出: {url}")
+            how = "會點擊綠色按鈕" if by_click else f"會送出: {url}"
+            print(f"[DRY] slot {f.aid} (gid {f.gid}) L{f.level}->L{f.level + 1}，{how}")
             log_action([_now(), "升級", f.aid, f.gid, f.level, cost, mode, "未送出",
                         _with_queue(f"{what}（乾跑，沒有真的送出）", st)])
             continue
 
         sleep(random.uniform(2, 6))
-        submit(url)
+        if by_click:
+            if not click(f.aid):
+                print(f"slot {f.aid}: 點擊綠色按鈕失敗（沒有剛好一顆安全的按鈕，或點擊出錯）")
+                log_action([_now(), "升級", f.aid, f.gid, f.level, cost, mode, "點擊失敗",
+                            _with_queue(f"想{what}，但點擊綠色按鈕失敗", st)])
+                break
+        else:
+            submit(url)
         sleep(random.uniform(2, 5))
         after = P.parse_dorf1(get("dorf1.php"))
         ok = len(after.queue) > len(st.queue) or sum(after.stock) < sum(st.stock) - 0.5 * sum(f.cost)

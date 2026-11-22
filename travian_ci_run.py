@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-GitHub Actions 用的「Playwright 版」自動升級資源田（v2.11：村莊鎖定）。
+GitHub Actions 用的「Playwright 版」自動升級資源田（v2.12：點擊綠色按鈕）。
+
+v2.12（v3.01）：新版頁面（gpack 718.5）的綠色升級按鈕沒有網址（onclick 是 build_xxx(); return false;，由 JS 呼叫 API），
+舊的「找網址再 GET」會一律判成「找不到按鈕」。新增 click_build(aid)：打開 build.php?id=<aid>，只在「剛好一顆」安全的綠色按鈕
+（travian_pages.is_safe_js_build_button：排除紫色看廣告加速、金幣、disabled）時點下去，並傳給 run_build_cycle(click=…)。
+送出後原本的驗證（資源被扣或佇列增加）照舊；找不到按鈕時 runner 會把那一頁存進 debug_html/。
 
 v2.11（v3.00）：村莊鎖定。Config 的 village_id（村莊 did，整數）有填時，session 確認有效、拿到 dorf1 後，先核對「目前村莊」
 是不是它；不是就請求 dorf1.php?newdid=<did> 切過去、再讀一次核對；仍不符 → 本輪不動、結束碼 1（讓 GitHub 寄失敗信）。
@@ -186,6 +191,29 @@ def main() -> int:
             page.goto(url if url.startswith("http") else f"{BASE}/{url.lstrip('/')}",
                       wait_until="networkidle")
 
+        def click_build(aid: int) -> bool:
+            """v3.01：新版綠色升級按鈕沒有網址，改用瀏覽器點。剛好一顆安全按鈕才點；其餘一律不動。"""
+            try:
+                page.goto(f"{BASE}/build.php?id={aid}", wait_until="networkidle")
+                cands = page.locator("div.upgradeButtonsContainer button.green.build")
+                safe = []
+                for i in range(cands.count()):
+                    el = cands.nth(i)
+                    cls = set((el.get_attribute("class") or "").split())
+                    if cls & {"purple", "videoFeatureButton", "disabled", "gold"} or el.get_attribute("disabled") is not None:
+                        continue
+                    if P.JS_BUILD_RE.fullmatch((el.get_attribute("onclick") or "").strip()):
+                        safe.append(el)
+                if len(safe) != 1:
+                    print(f"  [點擊] slot {aid}：安全的綠色按鈕有 {len(safe)} 顆（需要剛好 1 顆），不點")
+                    return False
+                safe[0].click()
+                page.wait_for_load_state("networkidle")
+                return True
+            except Exception as e:      # noqa: BLE001
+                print(f"  [點擊] slot {aid} 出錯：{type(e).__name__}: {e}")
+                return False
+
         def click_adventure(number: int, row_index: int, expected):
             """點冒險頁第 row_index 列的「探索」，並重讀頁面確認英雄真的出發。回傳 (成功與否, 說明)。
             安全規則：點擊前重讀並核對（狀態、列數、地點／距離／時間／難度圖示、按鈕沒有 disabled、沒有
@@ -297,7 +325,7 @@ def main() -> int:
 
         code = R.run_build_cycle(
             cfg, get=get_html, get_dorf1=lambda: get_html("dorf1.php", need_cost=True),
-            submit=submit, dry=dry, first_dorf1=d1,
+            submit=submit, click=click_build, dry=dry, first_dorf1=d1,
             transfer_io=(send, read_state), focus_io=(read_focus, set_focus))
 
         # 英雄冒險：獨立於建城，失敗只通知（run_hero_cycle 內部已接住例外）；hero_adventure 預設 FALSE

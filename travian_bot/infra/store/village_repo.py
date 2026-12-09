@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 travian_bot/infra/store/village_repo.py（if-06）
-版本：v0.2.1（追加新村列的名稱截到 60 字，符合 C6 name 上限）｜v0.2（B2：load_villages_detail 回傳「哪些欄位是空白」，merge_settings 才能做 列→Config→種族基準 的回退；新增 ensure_villages_tab（分頁不存在才建，已存在不動）、add_detected；load_villages 行為不變）｜v0.1（A4b-1）
+版本：v0.2.2（Villages 欄位不合法的錯誤訊息附上欄位字母與填法提示，不含儲存格的值）｜v0.2.1（追加新村列的名稱截到 60 字，符合 C6 name 上限）｜v0.2（B2：load_villages_detail 回傳「哪些欄位是空白」，merge_settings 才能做 列→Config→種族基準 的回退；新增 ensure_villages_tab（分頁不存在才建，已存在不動）、add_detected；load_villages 行為不變）｜v0.1（A4b-1）
 用途：Villages 分頁（C6，一列一村）。load_villages／load_villages_detail（唯讀）、set_enabled（村級緊急停用）、
       ensure_villages_tab（建分頁＋表頭，不寫資料列）、add_detected（偵測到頁面上的新村，追加一列 enabled＝FALSE 待設定）。
       人工編輯的分頁：表頭不符只報錯、不覆寫。
@@ -29,6 +29,31 @@ NAME_MAX = 60                      # C6 VillageSettingsRow.name 上限（schema 
 # C6 讀入時，空白會被 VillageSettingsRow.from_row 填成 C6 預設的欄位；merge_settings 要知道它們原本是不是空白
 BLANK_TRACKED = ("enabled", "role", "is_capital", "queue_slots", "priority")
 DETECTED_NOTE = "偵測到的新村，待設定（enabled＝FALSE）"
+
+
+_HINTS = {
+    "did": "要填 ≥ 1 的整數",
+    "name": "不可空白、最多 60 字",
+    "enabled": "只能填 TRUE 或 FALSE",
+    "role": "只能填 capital／resource／military／other，或留空（依 is_capital 推得）",
+    "is_capital": "只能填 TRUE 或 FALSE，或留空（空白＝FALSE）",
+    "queue_slots": "只能填 1～3，或留空（空白＝依 Config 或種族基準）",
+    "hide_mode": "只能填 off／dry／live，或留空（空白＝用 Config）",
+    "guard_mode": "只能填 off／dry／live，或留空（空白＝用 Config）",
+    "fill_mode": "只能填 off／dry／live，或留空（空白＝用 Config）",
+    "priority": "只能填 1～999 的整數，或留空（空白＝100；數字小的村先處理）",
+    "note": "最多 200 字",
+}
+
+
+def _row_hint(exc: Exception) -> str:
+    """欄位不合法時的填法提示：欄位字母＋該欄的合法值。只用欄位名，不含儲存格的值（避免外洩）。"""
+    field = getattr(exc, "field", None)
+    if field in VILLAGES_HEADER:
+        col = _col(VILLAGES_HEADER.index(field) + 1)
+        hint = _HINTS.get(field)
+        return f"｜{col} 欄 {field}" + (f" {hint}" if hint else "")
+    return ""
 
 
 class VillageTableError(ValueError):
@@ -71,7 +96,7 @@ def load_villages_detail(sh: Any) -> Tuple[List[VillageSettingsRow], Dict[int, F
         try:
             row = VillageSettingsRow.from_row(cells)
         except ValidationError as exc:
-            raise VillageTableError(f"Villages 第 {i} 列不合法：{exc}") from None
+            raise VillageTableError(f"Villages 第 {i} 列不合法：{exc}{_row_hint(exc)}") from None
         rows.append(row)
         blanks[row.did] = frozenset(
             name for name in BLANK_TRACKED

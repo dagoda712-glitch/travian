@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 travian_bot/app/stages/build.py（ap-10）
-版本：v0.5（12.4／12.7：_transfer_again 拿掉 hero_here（冒險中也能轉，使用者確認；item_transfer_exec 只帶 villageId）；回報的 queue_free_in_s 改用 slot_free_s 定義：佇列未滿為 0，滿了取最短剩餘，與 observe 一致）｜v0.4（13.4：plan_with_order／look_ahead 傳 rebuild_fixed＝True，39（集結點）、40（城牆）是空地時先重建；沒有 build_order 的舊流程也先檢查集結點；被略過的原因寫一列 Actions「固定號位略過」，6 小時去重）｜v0.3（建完再轉一次：升級成功後，下一個目標又在等資源、佇列還有空位時，同一輪再從英雄道具庫轉一次資源並繼續升級）｜v0.2（功能1：plan_with_order 傳 parallel_cells＝True（A：同 gid 最高級那格在施工時改升下一格）；主目標在等佇列、佇列還有空位時呼叫 look_ahead 往後找付得起的步驟（B），用滿兩條佇列）｜v0.1.4（GA-fix6：沒升級、只在等資源時也回報 next_target，讓 focus 有缺口可算）｜v0.1.3（GA-fix5：_remaining 對建築步驟改看同 gid 最低那一格）｜v0.1.2a（修：snapshot_updates 不再放 next_target=None）｜v0.1.2（GA-fix3：升級成功後，用重讀的 dorf1 立刻補寫 Fields；不增加請求）｜v0.1.1（GA-fix1：dorf1 抓取與升級後重讀都傳 rc.dorf1_raw_if）｜v0.1（A6a2）
+版本：v0.6（多村：計畫改取 vc.build_settings.build_order（Villages 該列的 build_order，空白時只有 main_did 那村退回 Config 的），不再用 plan_repo.load_build_order——它只讀 Config 且忽略 did，會讓每個村都套同一份計畫；plan_* 狀態與「請補 build_order」通知只由 main_did 那村寫，避免多個村輪流覆蓋、通知洗版）｜v0.5（12.4／12.7：_transfer_again 拿掉 hero_here（冒險中也能轉，使用者確認；item_transfer_exec 只帶 villageId）；回報的 queue_free_in_s 改用 slot_free_s 定義：佇列未滿為 0，滿了取最短剩餘，與 observe 一致）｜v0.4（13.4：plan_with_order／look_ahead 傳 rebuild_fixed＝True，39（集結點）、40（城牆）是空地時先重建；沒有 build_order 的舊流程也先檢查集結點；被略過的原因寫一列 Actions「固定號位略過」，6 小時去重）｜v0.3（建完再轉一次：升級成功後，下一個目標又在等資源、佇列還有空位時，同一輪再從英雄道具庫轉一次資源並繼續升級）｜v0.2（功能1：plan_with_order 傳 parallel_cells＝True（A：同 gid 最高級那格在施工時改升下一格）；主目標在等佇列、佇列還有空位時呼叫 look_ahead 往後找付得起的步驟（B），用滿兩條佇列）｜v0.1.4（GA-fix6：沒升級、只在等資源時也回報 next_target，讓 focus 有缺口可算）｜v0.1.3（GA-fix5：_remaining 對建築步驟改看同 gid 最低那一格）｜v0.1.2a（修：snapshot_updates 不再放 next_target=None）｜v0.1.2（GA-fix3：升級成功後，用重讀的 dorf1 立刻補寫 Fields；不增加請求）｜v0.1.1（GA-fix1：dorf1 抓取與升級後重讀都傳 rc.dorf1_raw_if）｜v0.1（A6a2）
 用途：建城 stage：讀 build_order → 決策 → actions.build_exec 升級 → 寫 Actions；每輪寫 plan_* 四個 state 鍵。
 依賴：ap-03、ap-06、dm-01、dm-12、ac-02、if-12、if-07、if-08、cm-02、cm-03（ps-01～03 用來抓 dorf1／dorf2／建築頁，v0.67 的依賴列要補）。
 部署狀態：未部署（GA 前不 live）。未實測。
@@ -197,6 +197,14 @@ def _remaining(order, d1, dorf2, is_capital: bool) -> int:
 
 
 # ---------------------------------------------------------------- stage
+def _plan_of(vc: VillageContext) -> Optional[plan_repo.RawBuildOrder]:
+    """（v0.6）這個村的計畫文字：取 merge_settings 合併好的 vc.build_settings.build_order——Villages 該列有填就用它，
+    空白時只有 main_did 那村退回 Config 的（單村模式＝Config 的）。空白＝沒有計畫（走舊流程）。
+    與 fill_in、focus、guard、item_transfer 讀的是同一個來源。"""
+    text = (vc.build_settings.build_order or "").strip()
+    return plan_repo.RawBuildOrder(text, "merged") if text else None
+
+
 def run(rc: RunContext, vc: VillageContext, snap: VillageSnapshot, mode: Mode) -> StageResult:
     gw, did, bs, cfg = rc.gateway, vc.did, vc.build_settings, rc.cfg
     max_builds = int(cfg.get("max_builds", 2))
@@ -204,7 +212,7 @@ def run(rc: RunContext, vc: VillageContext, snap: VillageSnapshot, mode: Mode) -
         return StageResult(status="skipped", note="max_builds＝0，本輪不升級")
     tbl = int(cfg.get("target_building_level", 0))
 
-    raw = plan_repo.load_build_order(rc.sh, did)          # 例外照丟：讀取失敗不走舊流程
+    raw = _plan_of(vc)                                     # v0.6：不再讀 plan_repo（只認 Config、忽略 did）；沒有計畫＝None＝舊流程
     d1 = parse_dorf1(rc.get_page("dorf1.php", raw_if=rc.dorf1_raw_if))
     now_s = serialize.to_utc_str(rc.io.now())
     rows: list = []
@@ -219,7 +227,7 @@ def run(rc: RunContext, vc: VillageContext, snap: VillageSnapshot, mode: Mode) -
             why = "；".join(f"第 {r.seq} 步 {r.rule}：{r.reason}" for r in verdict.rejected) or "build_order 被拒"
             age = rc.io.last_action_age_hours(rc.sh, ACTION_PLAN_HOLD, did, "skipped")
             if age is None or age >= HOLD_NOTIFY_EVERY_H:
-                rc.io.notify(f"build_order 被拒，建城暫停（請修 Config）：{why}")
+                rc.io.notify(f"build_order 被拒，建城暫停（請修 Config 或 Villages 的 build_order，村 {did}）：{why}")
             row = U.make_row(rc, did, ACTION_PLAN_HOLD, mode, "skipped", f"build_order 被拒，本輪建城不動作｜{why}")
             return StageResult(status="ok", actions=[row], note="hold")
         order = usable_order(steps, vc.is_capital)
@@ -365,7 +373,12 @@ def _record_fields_after_build(rc: RunContext, vc: VillageContext, d1) -> None:
 
 def _write_plan_state(rc: RunContext, vc: VillageContext, order, d1, facts, last: Optional[BuildDecision],
                       status: str) -> None:
-    """寫 plan_* 四鍵並在 status 變成 exhausted／idle 時 notify 一次。任何失敗只 rc.warn，不影響建城。"""
+    """寫 plan_* 四鍵並在 status 變成 exhausted／idle 時 notify 一次。任何失敗只 rc.warn，不影響建城。
+    v0.6：plan_* 是帳號級鍵、Apps Script 靠它決定要不要補 Config 的 build_order，所以只由 main_did 那村寫
+    （單村＝唯一的村）；多村時其他村不寫、也不發「請補 build_order」通知，否則各村輪流覆蓋、通知洗版。"""
+    main = (rc.cfg or {}).get("main_did")
+    if isinstance(main, int) and not isinstance(main, bool) and main >= 1 and vc.did != main:
+        return
     try:
         dorf2 = facts.dorf2 if facts is not None else None
         remaining = _remaining(order, d1, dorf2, vc.is_capital) if order is not None else 0

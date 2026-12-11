@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 travian_bot/infra/session.py（if-01）
-版本：v0.1（A4a）
+版本：v0.2（CDN 被 Actions 機房 IP 擋 403：每個 context 都掛 route，把 cdn.legends.travian.com/gpack/<版本>/js/ 改由本機檔案回應）｜v0.1（A4a）
 用途：Playwright 的 browser／context／page 與登入狀態（session 快取檔、種子 Cookie）。
       只有這個模組讀寫 session 檔（§4.1 補充規則 7）。
 依賴：cm-01（ServerProfile，只用 server_id、base_url）、cm-10（serialize）。
@@ -22,7 +22,9 @@ travian_bot/infra/session.py（if-01）
 
 cache 含憑證：不入 git、log、artifact。本檔所有 log 與例外訊息都不含 Cookie 值。
 """
+import mimetypes
 import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
@@ -35,6 +37,13 @@ if TYPE_CHECKING:  # 只當型別參考；執行時只用 profile.server_id、pr
 CACHE_SCHEMA_VERSION = 1
 CACHE_SCHEMA_NAME = "session_cache"
 VILLAGE_MARKER = 'id="stockBar"'      # 舊判斷村莊頁的標記（✓ 舊 travian_ci_run）
+
+# v0.2：Travian 的 CDN 對 GitHub Actions 的 IP 回 403（CloudFront），頁面 JS（vendor／main／crypt）載不進來，
+# 按鈕點了沒反應。本機檔案放在 <套件>/assets/cdn/<版本>/js/bundle/*.js（版本號就是頁面引用的 gpack/<版本>），
+# 用 context.route 回應。檔案要用「能連到 CDN 的瀏覽器」另存，遊戲換版號時要重新下載。
+DEFAULT_CDN_DIR = Path(__file__).resolve().parent.parent / "assets" / "cdn"
+_CDN_ROUTE_RE = re.compile(r"^https://cdn\.legends\.travian\.com/gpack/")
+_CDN_JS_RE = re.compile(r"^https://cdn\.legends\.travian\.com/gpack/([0-9][0-9.]*)/(js/[^?#]+)")
 
 Logger = Callable[[str], None]
 
@@ -68,17 +77,19 @@ class Session:
 
     def __init__(self, browser: Any, context: Any, profile: "ServerProfile", state_path: Any,
                  seed_cookie: str, used_cache: bool, *, log: Logger = _default_log,
-                 now_fn: Callable[[], datetime] = _now_utc):
+                 now_fn: Callable[[], datetime] = _now_utc, cdn_dir: Any = DEFAULT_CDN_DIR):
         self._browser = browser
         self._context = context
-        self._page = context.new_page()
         self._profile = profile
         self._state_path = Path(state_path)
         self._seed = seed_cookie or ""
         self._used_cache = bool(used_cache)
         self._log = log
         self._now = now_fn
+        self._cdn_dir = cdn_dir
         self._closed = False
+        _install_cdn_route(context, cdn_dir, log)      # v0.2：先掛 route，再開頁面
+        self._page = context.new_page()
 
     def __repr__(self) -> str:        # 不印種子 Cookie
         return f"<Session server_id={self._profile.server_id!r} used_cache={self._used_cache}>"
@@ -87,7 +98,7 @@ class Session:
     @classmethod
     def launch(cls, playwright: Any, profile: "ServerProfile", state_path: Any,
                seed_cookie: Optional[str] = None, *, log: Logger = _default_log,
-               now_fn: Callable[[], datetime] = _now_utc) -> "Session":
+               now_fn: Callable[[], datetime] = _now_utc, cdn_dir: Any = DEFAULT_CDN_DIR) -> "Session":
         """啟動 chromium；先讀 cache，cache 沒有（或不合法／server_id 不符）才用種子 Cookie；
         兩者都沒有丟 SessionLost。playwright 是已啟動的 sync_playwright() 物件。"""
         path = Path(state_path)
@@ -105,7 +116,7 @@ class Session:
                 log("cache 沒中，改用種子 Cookie 建立 session")
                 context = _context_from_seed(browser, seed, profile.base_url)
                 used_cache = False
-            return cls(browser, context, profile, path, seed, used_cache, log=log, now_fn=now_fn)
+            return cls(browser, context, profile, path, seed, used_cache, log=log, now_fn=now_fn, cdn_dir=cdn_dir)
         except Exception:
             browser.close()
             raise
@@ -148,6 +159,7 @@ class Session:
         except OSError:
             pass
         self._context = _context_from_seed(self._browser, self._seed, self._profile.base_url)
+        _install_cdn_route(self._context, self._cdn_dir, self._log)
         self._page = self._context.new_page()
         self._used_cache = False
 
@@ -185,6 +197,42 @@ class Session:
 
 
 # ---------------------------------------------------------------- 內部
+def _install_cdn_route(context: Any, cdn_dir: Any, log: Logger) -> None:
+    """v0.2：gpack/<版本>/js/... 的請求改由 cdn_dir/<版本>/js/... 的本機檔案回應（status 200）。
+    本機沒有該檔（含整個版本目錄不存在）就放行給真正的 CDN，並對該版本只警告一次。cdn_dir 為 None＝不攔截。
+    只處理 js/ 底下的檔案；路徑必須落在 cdn_dir 內（擋 ..）。"""
+    if cdn_dir is None:
+        return
+    root = Path(cdn_dir).resolve()
+    cache: Dict[Path, bytes] = {}
+    warned: set = set()
+
+    def handler(route: Any) -> None:
+        m = _CDN_JS_RE.match(route.request.url)
+        if m is None:
+            route.continue_()
+            return
+        ver, rel = m.group(1), m.group(2)
+        f = (root / ver / rel).resolve()
+        if root not in f.parents or not f.is_file():
+            if ver not in warned:
+                warned.add(ver)
+                log(f"CDN 版本 {ver} 在本機找不到 {rel}（{root / ver}）；請用能連 CDN 的瀏覽器重新下載，頁面 JS 可能載不到")
+            route.continue_()
+            return
+        body = cache.get(f)
+        if body is None:
+            body = f.read_bytes()
+            cache[f] = body
+        ctype = mimetypes.guess_type(f.name)[0] or "application/javascript"
+        route.fulfill(status=200, body=body, headers={
+            "content-type": f"{ctype}; charset=utf-8",
+            "access-control-allow-origin": "*",
+            "cache-control": "no-store"})
+
+    context.route(_CDN_ROUTE_RE, handler)
+
+
 def _context_from_seed(browser: Any, seed: str, base_url: str) -> Any:
     cookies = parse_cookie_header(seed, base_url.rstrip("/"))
     if not cookies:

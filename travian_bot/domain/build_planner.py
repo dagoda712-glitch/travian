@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 travian_bot/domain/build_planner.py（dm-01）
-版本：v0.4（12.6：next_target 新增關鍵字參數 parallel_cells／rebuild_fixed／wall_gid，預設 False，行為不變；guard 傳 True 讓守衛看到的目標與 build 空位出現時挑的一致）｜v0.3（13.4：固定號位——集結點 gid 16 → 39 號位、城牆 → 40 號位，resolve 新蓋改用固定號位；_order_core／plan_with_order／look_ahead 新增 rebuild_fixed（強制前置步驟：39／40 是空地就先重建）、wall_gid、notes）｜v0.2（功能1：plan_with_order／_order_core 加 parallel_cells（A：同 gid 最高級那格在施工時改升下一格）、新增 look_ahead（B：主目標等佇列時往後找現在就付得起的步驟））｜v0.1.2（GA-fix5：build_order 的建築步驟（非資源田）改成「同 gid 的每一格都要到目標等級」，依序升：先升等級最高的那格，到目標後再升下一格；只有一格時與舊行為相同）｜v0.1.1（GA-fix1／D-39：plan() 成本讀不到不回 done；storage_fix 訊息「穀倉」）｜v0.1（A3a）
+版本：v0.5（糧食擋住：頁面說「穀物生產力不足」時，resolve 改回「升農場」的決策，不再回 plan_stuck；見 crop_fix）｜v0.4（12.6：next_target 新增關鍵字參數 parallel_cells／rebuild_fixed／wall_gid，預設 False，行為不變；guard 傳 True 讓守衛看到的目標與 build 空位出現時挑的一致）｜v0.3（13.4：固定號位——集結點 gid 16 → 39 號位、城牆 → 40 號位，resolve 新蓋改用固定號位；_order_core／plan_with_order／look_ahead 新增 rebuild_fixed（強制前置步驟：39／40 是空地就先重建）、wall_gid、notes）｜v0.2（功能1：plan_with_order／_order_core 加 parallel_cells（A：同 gid 最高級那格在施工時改升下一格）、新增 look_ahead（B：主目標等佇列時往後找現在就付得起的步驟））｜v0.1.2（GA-fix5：build_order 的建築步驟（非資源田）改成「同 gid 的每一格都要到目標等級」，依序升：先升等級最高的那格，到目標後再升下一格；只有一格時與舊行為相同）｜v0.1.1（GA-fix1／D-39：plan() 成本讀不到不回 done；storage_fix 訊息「穀倉」）｜v0.1（A3a）
 用途：建城決策（純函式，不碰網路、不讀 Sheet、不用全域變數）。回傳 BuildDecision（cm-02）。
       plan()                  舊流程（沒有 build_order）：資源田＋（呼叫端給的）倉庫／糧倉的 ROI 規則
       plan_with_order()       依 build_order 嚴格照順序建城（自動補前置條件、倉容不足自動先升倉庫／糧倉）
@@ -253,6 +253,19 @@ def _order_core(order, dorf1: Dorf1, facts: BuildFacts, settings: BuildSettings,
             f = min(pool, key=lambda x: (-x.level, sum(x.cost), _secs(x)))
         return decide(f)
 
+    def crop_fix(name):
+        # v0.5：建築頁說糧食產力不足（BuildOption／UpgradeCost.crop_blocked）→ 先升農場（gid 4）。
+        # 已有農場在施工就等它完成，不疊第二塊；每升一級下一輪重讀頁面，訊息消失才回到原步驟；農場到上限仍被擋才 blocked。
+        if any(f.gid == 4 and f.under_construction for f in fields0):
+            return q_wait()
+        cap_lv = resource_field_cap(is_capital)
+        r = fields_action((4,), cap_lv if cap_lv is not None else 20, True)
+        if r is None:
+            return ("blocked", f"{name} 被糧食擋住，但農場已全部升到上限（{cap_lv}）")
+        if notes is not None and r[0] in ("build", "wait_res", "need_storage"):
+            notes.append(f"{name} 被糧食擋住（穀物生產力不足），先升農場")
+        return r
+
     def resolve(gid, level, depth=0, need_all=False):
         if depth > 3:
             return ("blocked", f"前置條件套了太多層（卡在 gid {gid}）")
@@ -289,6 +302,8 @@ def _order_core(order, dorf1: Dorf1, facts: BuildFacts, settings: BuildSettings,
             if uc is None or not uc.cost:
                 return q_wait() if queue else (
                     "blocked", f"{BUILDING_GIDS.get(gid, gid_name(gid))} (aid={best.aid}) 讀不到升級成本（已達最高等級？）")
+            if uc.crop_blocked:
+                return crop_fix(BUILDING_GIDS.get(gid, gid_name(gid)))
             return decide(UpgradeCandidate(best.aid, gid, best.level, uc.cost, uc.build_time_s, False))
         fixed = fixed_slot(gid)
         if any(s.aid in touched and s.gid is None and (fixed is None or s.aid == fixed) for s in slots()):
@@ -317,6 +332,8 @@ def _order_core(order, dorf1: Dorf1, facts: BuildFacts, settings: BuildSettings,
                 return r
         if unmet:
             return q_wait() if queue else ("blocked", f"{name}：頁面說條件沒達成，但村莊資料看起來已達成")
+        if entry.crop_blocked:                                # v0.5：沒綠鈕、沒條件、資源再多也蓋不了 → 先升農場
+            return crop_fix(name)
         r = decide(f)
         if r[0] == "build":
             return ("blocked", f"{name} 沒有綠色按鈕、也沒有未達成的條件（原因不明）")

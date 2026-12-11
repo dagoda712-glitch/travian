@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 travian_bot/actions/build_exec.py（ac-02）
-版本：v0.1.2（GA-fix7：空地新蓋——依分頁抓建造頁、點按鈕的選擇器限定在該建築區塊）｜v0.1.1（GA-fix3：新版升級按鈕沒有網址，改點綠色按鈕；送出前的 dorf1 基準改在讀建築頁之前）｜v0.1（A5a）
+版本：v0.1.3（診斷：點擊送出後驗證失敗時，detail 附上請求與回應）｜v0.1.2（GA-fix7：空地新蓋——依分頁抓建造頁、點按鈕的選擇器限定在該建築區塊）｜v0.1.1（GA-fix3：新版升級按鈕沒有網址，改點綠色按鈕；送出前的 dorf1 基準改在讀建築頁之前）｜v0.1（A5a）
 用途：送出一次建築升級／興建並驗證：submit_upgrade(gw, did, target, mode) → ExecResult。
 依賴：if-02（Gateway）、ps-01（parse_dorf1）、ps-03（建築頁解析）、cm-02（BuildTarget、ExecResult）、cm-04（Mode）、cm-11（ParseError，v0.1 補）。
 部署狀態：未部署（GA 前不 live）。
@@ -160,9 +160,11 @@ def submit_upgrade(gw: Gateway, did: int, target: BuildTarget, mode: Mode) -> Ex
         return res("dry", f"{what}：會送出（乾跑，沒有真的送出）")
 
     # 3) live：送出（不重試）→ 重讀驗證
+    diag = ""
     try:
         if _CLICK_TOKEN_RE.fullmatch(url):
-            gw.click(_CLICK_SELECTOR_SLOT.format(gid=target.gid) if empty else _CLICK_SELECTOR)   # 目前頁面就是剛讀的頁
+            diag = gw.click(_CLICK_SELECTOR_SLOT.format(gid=target.gid) if empty else _CLICK_SELECTOR,
+                            watch="building/build")   # 目前頁面就是剛讀的頁
         else:
             gw.submit(url)
     except GatewayError as e:
@@ -176,4 +178,4 @@ def submit_upgrade(gw: Gateway, did: int, target: BuildTarget, mode: Mode) -> Ex
     queue_up = len(after.queue) > len(before.queue)
     if queue_up or spent > 0.5 * sum(target.cost):
         return res("ok", f"{what}：已送出並驗證（佇列 {len(before.queue)}→{len(after.queue)}，庫存合計減少 {spent}）", True)
-    return res("failed", f"{what}：送出後沒看到資源被扣或佇列增加（不重試）", False)
+    return res("failed", f"{what}：送出後沒看到資源被扣或佇列增加（不重試）" + (f"｜診斷：{diag}" if diag else ""), False)

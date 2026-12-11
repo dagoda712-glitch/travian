@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 travian_bot/infra/gateway.py（if-02）
-版本：v0.3（B1：get 的 did 改為實際切村，網址加 newdid；did＝None 時行為不變）｜v0.2（A5a 追加 Response.headers、base_url、click；既有行為不變）｜v0.1（A4a；B1 才加 did／newdid）
+版本：v0.5（診斷：記錄頁面載入時失敗的腳本、JS 錯誤與 Travian.Promises 是否存在）｜v0.4（診斷：click 加 watch，回報點擊後送出的請求、回應與 JS 錯誤）｜v0.3（B1：get 的 did 改為實際切村，網址加 newdid；did＝None 時行為不變）｜v0.2（A5a 追加 Response.headers、base_url、click；既有行為不變）｜v0.1（A4a；B1 才加 did／newdid）
 用途：對遊戲伺服器的唯一出口：抓頁（瀏覽器渲染或純 HTTP）、送出網址、API 呼叫、URL 白名單、
       請求計數與耗時。網址一律由 ServerProfile.base_url 組出。**不驗證頁面內容**（§6.6）。
 依賴：cm-01（ServerProfile，只用 base_url）、cm-03（A4a 沒有實際 import）。
@@ -28,6 +28,7 @@ v0.2（A5a）追加，既有簽名與行為不變：
     目前頁面網址必須通過 safe_url；不重試（可能已送達）；失敗丟 GatewayError。計入 request_count。
 """
 import random
+import re
 import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional, Protocol
@@ -108,6 +109,13 @@ def _path_only(url: str) -> str:
         return "?"
 
 
+def _scrub(text: Any, limit: int = 160) -> str:
+    """診斷文字寫進 Actions 前：去掉查詢字串與長 token、壓成一行、截短。"""
+    s = re.sub(r"\?[^\s\"']*", "?…", str(text))
+    s = re.sub(r"[A-Za-z0-9_\-+=]{24,}", "…", s)
+    return " ".join(s.split())[:limit]
+
+
 class Gateway:
     def __init__(self, session: SessionLike, profile: "ServerProfile",
                  limits: Optional[GatewayLimits] = None, *,
@@ -122,6 +130,7 @@ class Gateway:
         self._clock = clock
         self._t0 = clock()
         self._count = 0
+        self._load_errors: list = []      # v0.5：最近一次渲染的載入問題
 
     # ------------------------------------------------------------ 計數
     def request_count(self) -> int:
@@ -167,8 +176,10 @@ class Gateway:
         except Exception as exc:  # noqa: BLE001
             raise GatewayError(f"開啟 {_path_only(full)} 失敗：{type(exc).__name__}") from exc
 
-    def click(self, selector: str, *, index: int = 0, settle_ms: int = 3000) -> None:
-        """v0.2：在目前頁面點 selector 的第 index 個元素，之後等 settle_ms 毫秒。
+    def click(self, selector: str, *, index: int = 0, settle_ms: int = 3000,
+              watch: Optional[str] = None) -> str:
+        """v0.4：給了 watch（網址片段）就回傳診斷字串；沒給回空字串。
+        v0.2：在目前頁面點 selector 的第 index 個元素，之後等 settle_ms 毫秒。
         目前頁面不在白名單內不點；不重試；失敗丟 GatewayError（訊息不含頁面內容）。"""
         if not isinstance(selector, str) or not selector.strip():
             raise ValueError("selector 不可為空")
@@ -182,12 +193,37 @@ class Gateway:
             raise GatewayError("目前頁面不在白名單內，不點擊")
         self._wait()
         self._count += 1
+        sent, replies, errors = [], [], []
+        hooks = () if watch is None else (
+            ("request", lambda r: sent.append(r) if r.method != "GET" else None),
+            ("response", lambda r: replies.append(r) if r.request.method != "GET" else None),
+            ("requestfailed", lambda r: errors.append(f"請求失敗 {_path_only(r.url)} {r.failure}")
+                              if r.method != "GET" else None),
+            ("pageerror", lambda e: errors.append(f"JS 錯誤 {e}")),
+            ("console", lambda m: errors.append(f"console {m.text}") if m.type == "error" else None),
+        )
+        for event, fn in hooks:
+            page.on(event, fn)
         try:
             page.locator(selector).nth(index).click()
             if settle_ms > 0:
                 page.wait_for_timeout(settle_ms)
+            if watch is None:
+                return ""
+            report = self._report(watch, sent, replies, errors)
+            try:
+                kind = page.evaluate("typeof (window.Travian && window.Travian.Promises)")
+            except Exception:  # noqa: BLE001
+                kind = "讀不到"
+            # 腳本相關（含主程式 main.js）排前面，免得被廣告類錯誤擠掉
+            load = sorted(self._load_errors, key=lambda s: "travian" not in s.lower())[:5]
+            return "；".join([report, f"Promises={kind}",
+                             "載入：" + (" / ".join(_scrub(e) for e in load) or "沒有記到錯誤")])
         except Exception as exc:  # noqa: BLE001
             raise GatewayError(f"點擊失敗：{type(exc).__name__}") from exc
+        finally:
+            for event, fn in hooks:
+                page.remove_listener(event, fn)
 
     def request(self, method: str, path: str, *, headers: Optional[Mapping[str, str]] = None,
                 data: Any = None) -> Response:
@@ -221,13 +257,50 @@ class Gateway:
             raise GatewayError(f"{m} {_path_only(url)} 失敗：{type(exc).__name__}") from exc
 
     # ------------------------------------------------------------ 內部
+    @staticmethod
+    def _report(watch: str, sent: list, replies: list, errors: list) -> str:
+        out = []
+        hit = [r for r in sent if watch in r.url]
+        if not hit:
+            others = ",".join(sorted({_path_only(r.url) for r in sent})[:3]) or "無"
+            out.append(f"沒有送出 {watch} 請求（其他非 GET：{others}）")
+        got = [r for r in replies if watch in r.url]
+        if hit and not got:
+            out.append("請求已送出，但等待時間內沒有回應")
+        for r in got:
+            try:
+                body = _scrub(r.text())
+            except Exception:  # noqa: BLE001  頁面重新載入後可能讀不到
+                body = "（讀不到內容）"
+            out.append(f"回應 {r.status} {body}")
+        out += [_scrub(e) for e in errors[:3]]
+        return "；".join(out)
+
     def _ctx(self) -> Any:
         return self._session.context      # 每次現取：session.recover() 後仍是最新的
 
     def _render(self, url: str) -> str:
         page = self._session.page
-        page.goto(url, wait_until="networkidle")
-        return page.content()
+        errors = self._load_errors = []
+
+        def note(kind: str, req: Any, why: Any) -> None:
+            if req.resource_type == "script":
+                u = urlsplit(req.url)
+                errors.append(f"{kind} {u.netloc}{u.path} {why}")
+
+        hooks = (
+            ("requestfailed", lambda r: note("腳本失敗", r, r.failure)),
+            ("response", lambda r: note("腳本", r.request, r.status) if r.status >= 400 else None),
+            ("pageerror", lambda e: errors.append(f"JS 錯誤 {e}")),
+        ) if hasattr(page, "on") else ()
+        for event, fn in hooks:
+            page.on(event, fn)
+        try:
+            page.goto(url, wait_until="networkidle")
+            return page.content()
+        finally:
+            for event, fn in hooks:
+                page.remove_listener(event, fn)
 
     @staticmethod
     def _with_newdid(path: str, did: Any) -> str:

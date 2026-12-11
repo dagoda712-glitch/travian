@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 travian_bot/parsers/buildings.py（ps-03）
-版本：v0.1.2（GA-fix7：parse_build_options 也認新版空地「興建建築物」按鈕，回 click:build:<空地aid>:<gid>）｜v0.1.1（GA-fix3：find_upgrade_url 認新版「按鈕＋JS POST」的升級按鈕，回傳 click:build:<aid>:<gid>）｜v0.1（A2a-2b）
+版本：v0.1.3（新增 crop_blocked：認「穀物生產力將不足夠支援消耗量，請先將農場擴建」，BuildOption／UpgradeCost 各多一欄）｜v0.1.2（GA-fix7：parse_build_options 也認新版空地「興建建築物」按鈕，回 click:build:<空地aid>:<gid>）｜v0.1.1（GA-fix3：find_upgrade_url 認新版「按鈕＋JS POST」的升級按鈕，回傳 click:build:<aid>:<gid>）｜v0.1（A2a-2b）
 用途：建築頁解析（HTML 進、結構出；不碰網路、不碰 Sheet、無全域可變狀態）：
   parse_building_cost(html)  → UpgradeCost     既有建築頁（build.php?id=<aid>）的升級成本／工期／缺資源資訊
   parse_build_options(html)  → tuple[BuildOption, ...]  空地建造頁（build.php?id=<空地>，body #build.gid0）
@@ -50,6 +50,9 @@ _HREF_RE = re.compile(r"location\.href\s*=\s*'([^']+)'")
 _RES_CLASS_RE = re.compile(r"\br([1-4])Big\b")
 _OPEN_BUILDING_RE = re.compile(r"open\(\s*'building'\s*,\s*(\d+)")
 _HMS_RE = re.compile(r"(\d+):(\d{2}):(\d{2})")
+# v0.1.3：糧食擋住建造時，`.upgradeBlocked .errorMessage` 的文字（zh-TW：「穀物生產力將不足夠支援消耗量，請先將農場擴建。」）。
+# ✗ 只有中文字串；換語系要補。有倒數計時器的 errorMessage 是「資源不足、預計 N 後湊齊」，不算。
+_CROP_MSG_RE = re.compile(r"穀物生產力將不足|請先將農場")
 
 
 def _soup(html: str) -> BeautifulSoup:
@@ -153,6 +156,14 @@ def _blocked(scope):
     return ex is not None, (("disabled" in ex.get("class", [])) if ex is not None else None), afford
 
 
+def _crop_blocked(scope) -> bool:
+    """v0.1.3：糧食產力不足以支援該建築的耗糧（遊戲停用建造鈕並顯示提示）。"""
+    msg = scope.select_one("div.upgradeBlocked div.errorMessage")
+    if msg is None or msg.select_one("span.timer") is not None:
+        return False
+    return bool(_CROP_MSG_RE.search(_text(msg)))
+
+
 def _conditions(scope) -> Tuple[BuildCondition, ...]:
     box = scope.select_one("div.upgradeButtonsContainer")
     out = []
@@ -186,7 +197,7 @@ def parse_building_cost(html: str) -> UpgradeCost:
         raise ParseError(_PAGE, "upgrade cost is not 4 resources")
     short, disabled, afford = _blocked(scope)
     return UpgradeCost(cost=cost, build_time_s=_build_time(scope), resource_short=short,
-                       exchange_disabled=disabled, afford_in_s=afford)
+                       exchange_disabled=disabled, afford_in_s=afford, crop_blocked=_crop_blocked(scope))
 
 
 def parse_build_options(html: str) -> Tuple[BuildOption, ...]:
@@ -208,7 +219,7 @@ def parse_build_options(html: str) -> Tuple[BuildOption, ...]:
         out.append(BuildOption(
             gid=int(m.group(1)), name=name, cost=_cost(scope), build_time_s=_build_time(scope),
             buildable=url is not None, url=url, resource_short=short, exchange_disabled=disabled,
-            afford_in_s=afford, conditions=_conditions(scope)))
+            afford_in_s=afford, conditions=_conditions(scope), crop_blocked=_crop_blocked(scope)))
     return tuple(out)
 
 

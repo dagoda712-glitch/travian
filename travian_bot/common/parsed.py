@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 travian_bot/common/parsed.py（cm-09）
-版本：v0.6（A5a：新增 HeroFocus、TransferItem、TransferState）｜v0.5（A2b）｜HeroState／Adventure／RallyOverview／TileSafety 改寫定案，新增 RallyMovement／SendConfirm／BlockOasis
+版本：v0.7（BuildOption／UpgradeCost 新增 crop_blocked：頁面說糧食產力不足）｜v0.6（A5a：新增 HeroFocus、TransferItem、TransferState）｜v0.5（A2b）｜HeroState／Adventure／RallyOverview／TileSafety 改寫定案，新增 RallyMovement／SendConfirm／BlockOasis
       （✓ 依 A2b 樣本：冒險頁原始 HTML 3 份＋渲染後 DOM 片段 1 份、集結點概況 6 份、確認頁 4 份、S16 區塊 JSON 1 份、S15 tile-details 3 份；
       TileSafety 依 S15a～c 三份，ps-09 已交付）；
       v0.4（A2a-2b）｜BuildCondition／BuildOption／UpgradeCost 於 A2a-2b 定案（✓ 依 S10 一份、S11 四份樣本，見各類說明）；
@@ -191,7 +191,9 @@ class BuildOption:
     exchange_disabled＝該按鈕是否 disabled；沒有按鈕＝None。（舊名 exceeds_storage 取消：S10／S11 中 disabled 與
       「成本合計大於庫存合計」吻合，與「成本超過容量」不符，那是推測。）
     afford_in_s＝`div.errorMessage` 內 `span.timer` 的 value（資源預計湊齊的剩餘秒數）；沒有＝None。
-    conditions＝前置條件（只出現在還不能蓋的建築上）。"""
+    conditions＝前置條件（只出現在還不能蓋的建築上）。
+    crop_blocked（v0.7）＝`.upgradeBlocked div.errorMessage` 是「穀物生產力將不足夠支援消耗量，請先將農場擴建」（無倒數計時器）；
+      此時沒有綠色按鈕，也沒有前置條件，資源再多都蓋不了，要先升農場。比對的是 zh-TW 文字（✗ 換語系要補字串）。"""
     gid: int
     name: Optional[str]
     cost: Optional[Res4]
@@ -202,18 +204,21 @@ class BuildOption:
     exchange_disabled: Optional[bool]
     afford_in_s: Optional[int]
     conditions: Tuple[BuildCondition, ...]
+    crop_blocked: bool = False
 
 
 @dataclass(frozen=True)
 class UpgradeCost:
     """既有建築頁（build.php?id=<aid>，村莊中心建築）的升級成本（舊 `parse_building_cost` 的 (cost, secs)）。
     只讀 `div.upgradeBuilding` 區塊（研究院頁還有各兵種研究成本，標記相同，不能掃整頁）。
-    欄位語意同 BuildOption 的同名欄位。cost 讀不全＝解析失敗，由 parsers 丟 ParseError（不回傳空 list）。"""
+    欄位語意同 BuildOption 的同名欄位。cost 讀不全＝解析失敗，由 parsers 丟 ParseError（不回傳空 list）。
+    crop_blocked（v0.7）：同 BuildOption（有耗糧的建築升級時也可能被擋）。"""
     cost: Res4
     build_time_s: Optional[int]
     resource_short: bool
     exchange_disabled: Optional[bool]
     afford_in_s: Optional[int]
+    crop_blocked: bool = False
 
 
 # ---------------------------------------------------------------- 集結點／市場／地圖

@@ -60,7 +60,7 @@ _CATEGORY_HINT = {
     13: 2, 14: 2, 20: 2, 21: 2, 22: 2, 46: 2,
     5: 3, 6: 3, 7: 3, 8: 3, 9: 3,
 }
-_CATEGORY_PATH = "build.php?id={aid}&category={cat}"     # ✗ 與 observe.fetch_build_options 用的網址是否一致待核對
+_CATEGORY_PATH = "slot?id={aid}&category={cat}"     # ✗ 與 observe.fetch_build_options 用的網址是否一致待核對
 _NOT_LISTED = "空地頁沒有 gid"
 _DORF1 = "dorf1.php"
 

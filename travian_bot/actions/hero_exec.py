@@ -69,7 +69,7 @@ def click_adventure(gw: Gateway, adventure: Adventure, mode: Mode, allow_hard: b
 
     # 1) 點擊前重讀並核對（渲染頁：要有 table.adventureList 才有 icon／clickable）
     try:
-        html = gw.get(ADVENTURES_PATH)
+        html = gw.get(ADVENTURES_PATH, raw=True)
         hero = parse_hero_status(html)
         advs = parse_adventures(html)
     except (GatewayError, ParseError) as e:
@@ -83,18 +83,23 @@ def click_adventure(gw: Gateway, adventure: Adventure, mode: Mode, allow_hard: b
         return res("skipped", f"{what}：清單裡已沒有這個冒險（清單變了），不點")
     if not _same(advs[idx], adventure):
         return res("skipped", f"{what}：該列內容和決策時不同，不點")
-    if advs[idx].clickable is not True:
-        return res("skipped", f"{what}：頁面沒有可按的按鈕（沒有表格或按鈕 disabled），不點")
+    # raw HTML 沒有渲染表格，clickable 讀不到；改 API 後不靠按鈕，只核對清單內容與在家狀態
 
     if m == "dry":
-        return res("dry", f"{what}：會點擊第 {idx + 1} 列（乾跑，沒有真的點擊）")
+        return res("dry", f"{what}：會送出冒險（乾跑，沒有真的送出）")
 
     # 2) 點擊（不重試）→ 重讀確認
-    selector = f"table.adventureList tbody tr:nth-child({idx + 1}) td.button button"
     try:
-        gw.click(selector)
+        # 直接 API（等同頁面 startAdventure：POST /api/v1/troop/send），不點表格、不依賴 JS
+        resp = gw.request("POST", "/api/v1/troop/send",
+                          headers={"content-type": "application/json; charset=UTF-8"},
+                          data=json.dumps({"action": "troopsSend", "eventType": 50,
+                                           "troops": [{"t11": 1}],
+                                           "target": {"adventureId": adventure.number}}))
+        if not resp.ok:
+            return res("failed", f"{what}：API 送出被拒（{resp.status}，不重試）", False)
     except GatewayError as e:
-        return res("failed", f"{what}：點擊時出錯（可能已送達，不重試）：{e}")
+        return res("failed", f"{what}：送出時出錯（可能已送達，不重試）：{e}")
     try:
         after = read_hero(gw)
     except (GatewayError, ParseError) as e:

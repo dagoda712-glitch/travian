@@ -31,6 +31,7 @@ travian_bot/actions/build_exec.py（ac-02）
   5. 舊碼「沒看到變化」時 return 1 讓整輪停止；本函式回 failed，是否停止由 stage 決定。
   6. 頁面一律用 Gateway.get 預設（瀏覽器渲染），與舊碼 get_html 一致。
 """
+import json
 import re
 from typing import Optional, Tuple
 
@@ -162,9 +163,19 @@ def submit_upgrade(gw: Gateway, did: int, target: BuildTarget, mode: Mode) -> Ex
     # 3) live：送出（不重試）→ 重讀驗證
     diag = ""
     try:
-        if _CLICK_TOKEN_RE.fullmatch(url):
-            diag = gw.click(_CLICK_SELECTOR_SLOT.format(gid=target.gid) if empty else _CLICK_SELECTOR,
-                            watch="building/build")   # 目前頁面就是剛讀的頁
+        m_tok = _CLICK_TOKEN_RE.fullmatch(url)
+        if m_tok:
+            # 直接發 API POST，不點按鈕、不依賴頁面 JS（CDN bundle 換版也不受影響）。
+            # 等同頁面 Travian.Promises.post('building/build/<aid>', {action:'build', buildingId:gid,
+            # masterBuilder:false})；Promises.post 實作即 fetch('/api/v1/'+path, JSON)（✓ 讀 bundle）。
+            aid = int(m_tok.group(1))
+            resp = gw.request("POST", f"/api/v1/building/build/{aid}",
+                              headers={"content-type": "application/json; charset=UTF-8"},
+                              data=json.dumps({"action": "build", "buildingId": target.gid,
+                                               "masterBuilder": False}))
+            diag = f"API POST building/build/{aid} 回應 {resp.status}"
+            if not resp.ok:
+                return res("failed", f"{what}：API 送出被拒（{resp.status}，不重試）｜診斷：{diag}", False)
         else:
             gw.submit(url)
     except GatewayError as e:

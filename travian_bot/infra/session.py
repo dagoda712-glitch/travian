@@ -88,7 +88,7 @@ class Session:
         self._now = now_fn
         self._cdn_dir = cdn_dir
         self._closed = False
-        _install_cdn_route(context, cdn_dir, log)      # v0.2：先掛 route，再開頁面
+        self._cdn_missing = _install_cdn_route(context, cdn_dir, log)  # v0.3：記錄缺 bundle 的版本
         self._page = context.new_page()
 
     def __repr__(self) -> str:        # 不印種子 Cookie
@@ -122,6 +122,11 @@ class Session:
             raise
 
     # ------------------------------------------------------------ 屬性
+    @property
+    def cdn_missing_versions(self) -> tuple:
+        """本機缺 JS bundle 的 gpack 版本（頁面 JS 載不到、綠色按鈕會點了沒反應）。"""
+        return tuple(sorted(getattr(self, '_cdn_missing', ()) or ()))
+
     @property
     def context(self) -> Any:
         return self._context
@@ -159,7 +164,7 @@ class Session:
         except OSError:
             pass
         self._context = _context_from_seed(self._browser, self._seed, self._profile.base_url)
-        _install_cdn_route(self._context, self._cdn_dir, self._log)
+        self._cdn_missing = _install_cdn_route(self._context, self._cdn_dir, self._log)
         self._page = self._context.new_page()
         self._used_cache = False
 
@@ -201,8 +206,9 @@ def _install_cdn_route(context: Any, cdn_dir: Any, log: Logger) -> None:
     """v0.2：gpack/<版本>/js/... 的請求改由 cdn_dir/<版本>/js/... 的本機檔案回應（status 200）。
     本機沒有該檔（含整個版本目錄不存在）就放行給真正的 CDN，並對該版本只警告一次。cdn_dir 為 None＝不攔截。
     只處理 js/ 底下的檔案；路徑必須落在 cdn_dir 內（擋 ..）。"""
+    missing: set = set()
     if cdn_dir is None:
-        return
+        return missing
     root = Path(cdn_dir).resolve()
     cache: Dict[Path, bytes] = {}
     warned: set = set()
@@ -215,9 +221,10 @@ def _install_cdn_route(context: Any, cdn_dir: Any, log: Logger) -> None:
         ver, rel = m.group(1), m.group(2)
         f = (root / ver / rel).resolve()
         if root not in f.parents or not f.is_file():
+            missing.add(ver)
             if ver not in warned:
                 warned.add(ver)
-                log(f"CDN 版本 {ver} 在本機找不到 {rel}（{root / ver}）；請用能連 CDN 的瀏覽器重新下載，頁面 JS 可能載不到")
+                log(f"ERROR CDN 版本 {ver} 在本機找不到 {rel}（{root / ver}）；請跑 tools/update_cdn_bundle.py 更新，頁面 JS 載不到、綠色按鈕會失效")
             route.continue_()
             return
         body = cache.get(f)
@@ -231,6 +238,7 @@ def _install_cdn_route(context: Any, cdn_dir: Any, log: Logger) -> None:
             "cache-control": "no-store"})
 
     context.route(_CDN_ROUTE_RE, handler)
+    return missing
 
 
 def _context_from_seed(browser: Any, seed: str, base_url: str) -> Any:

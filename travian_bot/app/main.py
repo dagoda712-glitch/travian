@@ -196,6 +196,13 @@ def main() -> int:
                 village_cycle.report_hold(rc, msg, did=village_cycle.page_hold_did(rc, refs), stage="startup_check")
                 return 1
 
+            cdn_missing = getattr(session, "cdn_missing_versions", ())
+            if cdn_missing:
+                # 建城已改直接 API POST、不依賴頁面 JS；bundle 缺版只警告不 hold。
+                # 仍靠點擊的英雄冒險可能失敗（有驗證、會回 failed），更新 bundle 可恢復。
+                _say("WARN", "CDN JS bundle 缺版本 " + "、".join(cdn_missing) +
+                     "；建城走 API 不受影響，英雄冒險點擊可能失效，可跑 tools/update_cdn_bundle.py 更新")
+
             built = _build_contexts(cfg, sh, refs, rc)
             if built is None:
                 return 1

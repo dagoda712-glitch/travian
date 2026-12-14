@@ -124,8 +124,12 @@ def run_with_facts(rc: RunContext, step: Callable[[BuildFacts], Tuple[Any, Optio
         if need.kind == "dorf2":
             dorf2 = parse_dorf2(rc.get_page("dorf2.php"))
         elif need.kind == "upgrade_cost":
+            # 新版建築頁網址 building?id=<gid>&inslot=<aid> + raw 原始 HTML（舊 build.php 渲染頁
+            # 在 JS 失效時升級區是空的、成本讀不到，planner 會誤判等佇列）
+            gid = next((s.gid for s in (dorf2.slots if dorf2 else ()) if s.aid == need.aid), None)
             try:
-                costs[need.aid] = parse_building_cost(rc.get_page(f"build.php?id={need.aid}"))
+                costs[need.aid] = parse_building_cost(rc.get_page(
+                    f"building?id={gid}&inslot={need.aid}", raw_if=lambda h: True))
             except ParseError:
                 costs[need.aid] = None
         elif need.kind == "build_options":

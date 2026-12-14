@@ -148,7 +148,7 @@ def _storage_candidates(rc: RunContext, target_level: int, gids: Sequence[int]) 
     for s in parse_dorf2(rc.get_page("dorf2.php")).slots:
         if s.gid in BUILDING_GIDS and s.gid in gids and not s.under_construction and s.level < target_level:
             try:
-                uc = parse_building_cost(rc.get_page(f"build.php?id={s.aid}"))
+                uc = parse_building_cost(rc.get_page(f"building?id={s.gid}&inslot={s.aid}", raw_if=lambda h: True))
             except ParseError:
                 continue
             out.append(UpgradeCandidate(s.aid, s.gid, s.level, tuple(uc.cost), uc.build_time_s, False))

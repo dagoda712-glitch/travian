@@ -94,7 +94,7 @@ def run(rc: RunContext, vc, snap, mode: Mode) -> StageResult:
                                                             "沒集結點（39 號位是空地，或集結點還在施工、等級 0），英雄不能冒險")])
 
     try:
-        advs = parse_adventures(rc.get_page(ADVENTURES_PATH))
+        advs = parse_adventures(rc.get_page(ADVENTURES_PATH, raw_if=lambda h: True))  # raw HTML 的 viewData JSON 即可，不等表格渲染
     except (GatewayError, ParseError) as e:
         rc.io.notify(f"英雄冒險略過：{e!r}")
         row = U.make_row(rc, did, U.ACTION_HERO, mode, "failed", f"讀取冒險清單失敗｜{e!r}")

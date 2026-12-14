@@ -23,6 +23,7 @@ v0.2 修改：
   改成呼叫端傳 allow_hard（hard 在允許清單且體力夠）：allow_hard 為 True 時，bonus 為真也照點（被升成困難是可接受的）；
   allow_hard 為 False（預設，維持原本安全行為）時，bonus 為真仍不點。
 """
+import json
 from typing import Optional
 
 from ..common.decisions import ExecResult

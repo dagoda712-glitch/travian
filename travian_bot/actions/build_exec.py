@@ -107,6 +107,19 @@ def _category_order(gid: int) -> Tuple[int, ...]:
     return ((first,) + rest) if first else rest
 
 
+def _diag_page(html: str) -> str:
+    """找不到綠色按鈕時的頁面診斷（不含網址/token 全文）。"""
+    import re as _re
+    h1 = _re.search(r'class="titleInHeader"[^>]*>([^<]{0,40})', html or "")
+    blocks = len(_re.findall(r'class="[^"]*upgradeBuilding', html or ""))
+    greens = _re.findall(r'<button[^>]*class="([^"]*green[^"]*)"', html or "")
+    blocked = _re.search(r'upgradeBlocked(.{0,200})', html or "", _re.S)
+    btxt = _re.sub(r"<[^>]+>", " ", blocked.group(1)) if blocked else ""
+    btxt = _re.sub(r"\s+", " ", btxt).strip()[:80]
+    return (f"診斷 h1={h1.group(1).strip() if h1 else '?'} upgradeBuilding={blocks} "
+            f"green按鈕={greens[:4]} blocked={btxt or '無'} html長度={len(html or '')}")
+
+
 def submit_upgrade(gw: Gateway, did: int, target: BuildTarget, mode: Mode) -> ExecResult:
     m = _mode_value(mode)
     if m == "off":
@@ -147,7 +160,8 @@ def submit_upgrade(gw: Gateway, did: int, target: BuildTarget, mode: Mode) -> Ex
     except (GatewayError, ParseError) as e:
         return res("failed", f"{what}：讀建築頁失敗，未送出：{e}")
     if url is None:
-        return res("skipped", f"{what}：找不到綠色按鈕（資源不足、佇列滿或前置條件未達）" + (f"；{note}" if note else ""))
+        return res("skipped", f"{what}：找不到綠色按鈕（資源不足、佇列滿或前置條件未達）"
+                   + (f"；{note}" if note else "") + "｜" + _diag_page(html))
 
     # 2) 送出前核對
     if not _url_ok(url, target):

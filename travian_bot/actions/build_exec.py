@@ -141,7 +141,8 @@ def submit_upgrade(gw: Gateway, did: int, target: BuildTarget, mode: Mode) -> Ex
 
     # 1) 讀建築頁、取網址與成本（唯讀）
     try:
-        path = f"build.php?id={target.aid}"
+        # 新版建築頁網址：building?id=<gid>&inslot=<aid>（舊 build.php?id=<aid> 純 HTTP 會被轉回 dorf1）
+        path = f"building?id={target.gid}&inslot={target.aid}"
         hint = _CATEGORY_HINT.get(target.gid)
         if target.to_level == 1 and hint:        # 新蓋：直接抓該建築所在的分頁，少一次請求
             path = _CATEGORY_PATH.format(aid=target.aid, cat=hint)

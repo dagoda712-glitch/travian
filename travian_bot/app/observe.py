@@ -186,6 +186,9 @@ def _queue_free_in_s(d1: Dorf1, queue_slots: int) -> int:
 
 
 def _make_snapshot(rc: RunContext, vc: VillageContext, d1: Dorf1) -> VillageSnapshot:
+    # 診斷：佇列實況與遊戲頁對照（查「頁面沒滿、bot 記滿」）
+    print(f"[observe] 村 {vc.did} 施工佇列 {len(d1.queue)}/{vc.build_settings.queue_slots}："
+          + "、".join(f"{q.info or '?'} 剩{q.remaining_s}s" for q in d1.queue), flush=True)
     snap = VillageSnapshot(
         did=vc.did, ts_utc=serialize.to_utc_str(rc.io.now()),
         stock=tuple(d1.stock), prod=tuple(d1.prod), cap_wh=d1.cap_wh, cap_gr=d1.cap_gr,

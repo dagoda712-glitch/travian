@@ -141,7 +141,7 @@ def transfer_for_target(rc: RunContext, vc: VillageContext, snap: VillageSnapsho
         updates = {"stock": tuple(snap.stock[i] + moved.get(i, 0) for i in range(4)),
                    "next_target": dataclasses.replace(t, ready_in_s=0)}
         rc.pages.pop("dorf1.php", None)           # 資源已變：後面的 build 重讀 dorf1
-        for k in [k for k in rc.pages if k.startswith("build.php?id=")]:
+        for k in [k for k in rc.pages if k.startswith(("build.php?id=", "building?id=", "slot?id="))]:
             rc.pages.pop(k, None)                 # v0.3：空地建造清單／建築頁也是轉資源前的舊頁面（沒有綠色按鈕），一併重抓
         rc.io.notify(f"已從英雄道具庫轉資源：{res.detail}")
     elif res.result == "failed":

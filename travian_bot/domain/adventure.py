@@ -83,8 +83,10 @@ def decide_adventure(
 
     if not adventures:
         return _skip("沒有可選的冒險")
-    if all(a.icon is None for a in adventures):
-        return _skip("冒險表格沒有渲染（讀不到難度圖示），不能選")
+    # API 模式：raw HTML 沒有渲染表格，icon/clickable 為 None；難度改由 JSON 的 hard/difficulty 判定
+    # （parser: hard = difficulty==0，其餘為 normal；樣本 difficulty 1/2/3 圖示皆 normal）。
+    def _kind(a):
+        return a.icon or ("hard" if a.hard else "normal")
 
     allowed = set(settings.allowed)
     if health <= settings.hard_min_health:
@@ -96,10 +98,10 @@ def decide_adventure(
         return _skip("下一次普通冒險會提高為困難（difficulty bonus），但 hard 未允許或體力 "
                      f"{health}% ≤ {settings.hard_min_health}")
 
-    candidates = [(0 if a.icon == "hard" else 1, a.duration_s, a.number)
-                  for a in adventures if a.icon in allowed and a.clickable is True]
+    candidates = [(0 if _kind(a) == "hard" else 1, a.duration_s, a.number)
+                  for a in adventures if _kind(a) in allowed and a.clickable is not False]
     if not candidates:
         return _skip(f"沒有符合難度 {sorted(allowed)} 且可按的冒險")
     _, dur, number = min(candidates)     # hard 優先（體力不夠時已排除）；同類取去程最短；同時間取編號小
-    icon = next(a.icon for a in adventures if a.number == number)
+    icon = next(_kind(a) for a in adventures if a.number == number)
     return AdventureDecision(True, number, f"冒險 #{number}（{icon}，去程 {dur // 60} 分）")

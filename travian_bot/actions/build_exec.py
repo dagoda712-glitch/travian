@@ -122,7 +122,7 @@ def submit_upgrade(gw: Gateway, did: int, target: BuildTarget, mode: Mode) -> Ex
     before = None
     if m == "live":
         try:
-            before = parse_dorf1(gw.get(_DORF1, did=did))
+            before = parse_dorf1(gw.get(_DORF1, did=did, raw=True))  # 原始 HTML 即可，不依賴頁面 JS 渲染
         except (GatewayError, ParseError) as e:
             return res("failed", f"{what}：送出前讀 dorf1 失敗，未送出：{e}")
 
@@ -132,7 +132,7 @@ def submit_upgrade(gw: Gateway, did: int, target: BuildTarget, mode: Mode) -> Ex
         hint = _CATEGORY_HINT.get(target.gid)
         if target.to_level == 1 and hint:        # 新蓋：直接抓該建築所在的分頁，少一次請求
             path = _CATEGORY_PATH.format(aid=target.aid, cat=hint)
-        html = gw.get(path, did=did)
+        html = gw.get(path, did=did, raw=True)  # 原始 HTML 有按鈕與 build_<token>；渲染頁在 JS 載不到時是空的
         url, page_cost, note, empty = _page_facts(html, target)
         if empty and note.startswith(_NOT_LISTED):          # 這一頁沒列 → 其餘分頁逐頁試（最後一次抓的頁就是要點的頁）
             for cat in _category_order(target.gid):
@@ -140,7 +140,7 @@ def submit_upgrade(gw: Gateway, did: int, target: BuildTarget, mode: Mode) -> Ex
                 if p == path:
                     continue
                 path = p
-                html = gw.get(path, did=did)
+                html = gw.get(path, did=did, raw=True)
                 url, page_cost, note, empty = _page_facts(html, target)
                 if not (empty and note.startswith(_NOT_LISTED)):
                     break
@@ -181,7 +181,7 @@ def submit_upgrade(gw: Gateway, did: int, target: BuildTarget, mode: Mode) -> Ex
     except GatewayError as e:
         return res("failed", f"{what}：送出時出錯（可能已送達，不重送）：{e}")
     try:
-        after = parse_dorf1(gw.get(_DORF1, did=did))
+        after = parse_dorf1(gw.get(_DORF1, did=did, raw=True))
     except (GatewayError, ParseError) as e:
         return res("failed", f"{what}：已送出，但重讀 dorf1 失敗，無法驗證（不重送）：{e}")
 
